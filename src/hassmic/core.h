@@ -49,8 +49,11 @@ struct proto {
     void (*wake)(const char *event);            /* may be NULL: the wake word heard (core_wake_events) */
     void (*end)(void);                          /* may be NULL: the Echo heard the request end (micend.h): end of audio,
                                                  * the server goes on with what it has (stop() aborts the run) */
+    void (*init)(void);                         /* may be NULL: once, after the settings are loaded: a protocol that connects
+                                                 * out (MQTT) starts its client thread here */
 };
-extern const struct proto proto_wyoming, proto_esphome;
+extern const struct proto proto_wyoming, proto_esphome, proto_mqtt;
+extern const char *core_mqtt_broker, *core_mqtt_prefix;     /* -M, -N (proto_mqtt.c) */
 
 extern pthread_mutex_t core_lock;               /* guards state, the client socket (writes) and everything marked "lock held" */
 extern const char *core_name;                   /* "Echo Dot 2 5695c4": the model and the MAC's end (main.c name_make) */
