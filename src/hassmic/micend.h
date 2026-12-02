@@ -30,16 +30,20 @@ struct micend {
     float talker_db;                    /* the talker's level, dBFS */
     int heard, quiet;                   /* 10 ms frames: the talker so far; since the talker was last heard */
     int ended;
+    int whispering;                     /* request is whispered: use a lower energy threshold */
     double acc; int acc_n;              /* the frame being summed */
     uint64_t at;                        /* the stream's sample index of the next sample */
     uint64_t from;                      /* set by the caller: frames ending before it are the wake word (sent too):
                                          * neither the talker nor a pause.  micend_start: the first sample */
     int (*speech)(uint64_t from, uint64_t to);   /* may be NULL: speech in samples [from, to)? 1, 0, -1 not known */
+    int blind, blk_n; double blk_p; float floor_db;   /* VAD-blind: energy-only mode; noise floor = min of 200 ms block powers */
+    int hist[100]; int npos, frames;    /* until the talker is established: VAD-positive frame levels (1 dB bins, -k dBFS); frames seen */
     int vad_frames, vad_vetoed;         /* loud frames the VAD had a say on; those it said were no speech */
 };
 
 /* at: the stream's sample index of the first sample micend_run will get, for speech() */
 void micend_start(struct micend *e, int mode, float talker_db, uint64_t at, int (*speech)(uint64_t from, uint64_t to));
+void micend_set_whisper(struct micend *e, int whispering);
 /* 16 kHz mono, the level as the Echo hears it (before the gain); own: our sounds are in it.  1 once the talker has
  * finished (and from then on), 0 while not or when off */
 int micend_run(struct micend *e, const int16_t *pcm, size_t n, int own);

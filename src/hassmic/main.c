@@ -915,6 +915,7 @@ int core_whispered(void) { return atomic_load(&whisper_last); }
 static int whisper_model;
 static atomic_int whisper_enabled = 1;               /* the settings page's "Whisper detection" */
 int  core_whisper_model(void) { return whisper_model; }
+int  core_whisper_active(void) { return whisper_model && atomic_load(&whisper_enabled); }
 void core_whisper_enable(int on) { atomic_store(&whisper_enabled, on != 0); }
 
 static void on_whisper(int whispered, int confidence, int threshold)    /* detector thread */
@@ -1408,6 +1409,7 @@ static void send_mic(const int16_t *pcm, size_t n, uint64_t at)
         fprintf(stderr, "mic gain: talker %.1f dBFS, gain %+.1f dB", micgain_talker_db(&mic_gain), mic_gain.gain_db);
         if (mic_denoise) fprintf(stderr, ", noise reduction %d dB", denoise_db[mic_denoise]);
         micend_start(&mic_end, proto->end ? end_mode : MICEND_OFF, micgain_talker_db(&mic_gain), at, ring_speech);
+        micend_set_whisper(&mic_end, 0);
         if (talker_from > at) mic_end.from = talker_from;   /* the wake word sent too: not the request's speech yet */
         mic_gain.talker_min_db = mic_end.mode ? mic_end.talker_db - micend_margin(mic_end.mode) : -1000;   /* nor the gain's */
         if (mic_end.mode) fprintf(stderr, ", end heard here: %s", micend_names[mic_end.mode]);
