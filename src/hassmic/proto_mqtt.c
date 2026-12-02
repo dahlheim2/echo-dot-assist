@@ -10,6 +10,9 @@
  *   <prefix>/<node>/cmd/tts/begin    optional JSON {"rate":22050,"channels":1}; then cmd/tts/data (raw s16le chunks,
  *                                    at most 100 kB each), then cmd/tts/end
  *   <prefix>/<node>/cmd/error | cmd/no_speech | cmd/volume 0..100 | cmd/mute 0|1 | cmd/identify
+ *   <prefix>/<node>/cmd/time         "<epoch seconds> [POSIX TZ]", e.g. "1793709839 MST7MDT,M3.2.0,M11.1.0": the Echo's clock
+ *                                    (nothing else sets it: Amazon's time servers are blocked); publish it now and then.
+ *                                    Whoever can publish to the broker can move the clock, so keep the broker's access closed.
  * Launch: hassmic -P mqtt -M [user[:pass]@]host[:port]   (hassmic.conf: PROTO=mqtt, ARGS="-M host"; topic prefix: -N) */
 #include <pthread.h>
 #include <stdio.h>
@@ -22,6 +25,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include "board.h"
+#include "clock.h"
 #include "core.h"
 #include "mqtt.h"
 #include "net.h"
@@ -48,7 +52,7 @@ static void pubs(const char *sub, const char *s, int retain) { pub(sub, s, strle
 static void pubi(const char *sub, int v, int retain) { char b[16]; snprintf(b, sizeof b, "%d", v); pubs(sub, b, retain); }
 
 /* proto callbacks: core_lock held */
-static void start(void) { pubs("event/run", "start", 0); }
+static void start(void) { pubs("event/run", "start", 0); pubi("event/whisper", -1, 0); }
 static void audio(const void *pcm, size_t len) { pub("audio/in", pcm, len, 0); }
 static void stop(void) { pubs("event/run", "stop", 0); }
 static void cancel(void) { pubs("event/run", "cancel", 0); }
@@ -59,6 +63,7 @@ static void mute_changed(int m) { pubi("state/mute", m ? 1 : 0, 1); }
 static void button(const char *e) { pubs("event/button", e, 0); }
 static void wake(const char *e) { pubs("event/wake", e, 0); }
 static void sound(const char *e) { pubs("event/sound", e, 0); }
+static void whispered(int w) { pubi("event/whisper", w, 0); }       /* -1 request started, 0 spoken, 1 whispered */
 static void print_mdns(void) { }                /* nothing to announce: the Echo is the client */
 static void serve(int fd) { (void)fd; }         /* nobody connects to a listening port in this mode */
 
@@ -72,6 +77,8 @@ static long json_int(const char *s, size_t n, const char *key, long dflt)
     return strtol(p + 1, NULL, 10);
 }
 
+static volatile int tts_drop;   /* a TTS stream that began while listening: dropped whole, begin to end */
+
 static int num(const unsigned char *pl, size_t n, int dflt)
 {
     char b[16];
@@ -82,12 +89,28 @@ static int num(const unsigned char *pl, size_t n, int dflt)
 
 static void handle(const char *sub, const unsigned char *pl, size_t n)
 {
-    if (!strcmp(sub, "tts/data")) { core_tts_data(pl, n); return; }     /* no lock, as Wyoming's audio-chunk */
+    if (!strcmp(sub, "tts/data")) { if (!tts_drop) core_tts_data(pl, n); return; }
+    if (!strcmp(sub, "time")) {
+        char b[128], *e, *tz; unsigned long ep;
+        if (!n || n >= sizeof b) return;
+        memcpy(b, pl, n); b[n] = 0;
+        ep = strtoul(b, &e, 10);
+        if (e == b || ep > 0xffffffffUL) return;
+        clock_from_ha((uint32_t)ep);
+        tz = e + strspn(e, " \t");
+        if (*tz) clock_zone_from_ha(tz);
+        return;
+    }
     pthread_mutex_lock(&core_lock);
     if (!strcmp(sub, "thinking")) { core_mic_off(); if (core_state() == LISTENING) core_set_state(THINKING); }
-    else if (!strcmp(sub, "tts/begin"))
-        core_tts_begin((unsigned)json_int((const char *)pl, n, "rate", TTS_RATE), (unsigned)json_int((const char *)pl, n, "channels", 1), 0);
-    else if (!strcmp(sub, "tts/end")) core_tts_end();
+    else if (!strcmp(sub, "tts/begin")) {
+        if (core_state() == LISTENING) { tts_drop = 1; fprintf(stderr, "mqtt: tts dropped, the mic is open\n"); }
+        else {
+            tts_drop = 0;
+            core_tts_begin((unsigned)json_int((const char *)pl, n, "rate", TTS_RATE), (unsigned)json_int((const char *)pl, n, "channels", 1), 0);
+        }
+    }
+    else if (!strcmp(sub, "tts/end")) { if (tts_drop) tts_drop = 0; else core_tts_end(); }
     else if (!strcmp(sub, "error")) core_error();
     else if (!strcmp(sub, "no_speech")) core_no_speech();
     else if (!strcmp(sub, "volume")) { int v = num(pl, n, -1); if (v >= 0 && v <= 100) core_set_volume(v); }
@@ -119,6 +142,7 @@ static int session(unsigned char *buf)
     pthread_mutex_lock(&core_lock);
     core_link(1, 1);
     pubi("state/volume", core_volume(), 1); pubi("state/mute", core_muted() ? 1 : 0, 1);
+    pubi("state/whisper_model", core_whisper_model(), 1);
     pthread_mutex_unlock(&core_lock);
     fprintf(stderr, "mqtt: connected to %s:%s as %s\n", host, port, base);
     up = 1;
@@ -182,5 +206,5 @@ static void init(void)
 const struct proto proto_mqtt = {
     .id = "mqtt", .port = 28990, .threaded = 0, .serve = serve, .start = start, .audio = audio, .stop = stop,
     .cancel = cancel, .played = played, .volume_changed = volume_changed, .mute_changed = mute_changed,
-    .print_mdns = print_mdns, .sound = sound, .button = button, .wake = wake, .end = end, .init = init,
+    .print_mdns = print_mdns, .sound = sound, .whispered = whispered, .button = button, .wake = wake, .end = end, .init = init,
 };
